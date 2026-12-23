@@ -6,16 +6,14 @@ import logging
 from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager
 
-import httpx
 from fastapi import FastAPI
 from redis.asyncio import Redis
 from starlette.routing import Route
 
-from app.api import admin_roles, admin_sources, auth, conversations, me, queries, sources
+from app.api import admin_roles, admin_sources, conversations, me, queries, session, sources
 from app.audit import AuditLog
-from app.auth.oidc import OidcClient
+from app.auth.deps import ensure_local_user
 from app.auth.roles import ensure_built_in_roles
-from app.auth.sessions import SessionStore
 from app.config import Settings, get_settings
 from app.db import make_engine, make_sessionmaker
 from app.errors import install_error_handlers
@@ -23,6 +21,7 @@ from app.llm import make_provider
 from app.mcp_server import build_mcp_server, mcp_http_app
 from app.middleware import BodySizeLimitMiddleware, SecurityHeadersMiddleware, StripQueryStringFilter
 from app.pipeline.engine import QueryEngine
+from app.ratelimit import RateLimiter
 from app.secrets.store import make_secret_store
 
 
@@ -30,9 +29,8 @@ def create_app(
     settings: Settings | None = None,
     *,
     redis: Redis | None = None,
-    http: httpx.AsyncClient | None = None,
 ) -> FastAPI:
-    """Build the app. Tests pass in their own Redis and HTTP client (for a fake identity provider)."""
+    """Build the app. Tests pass in their own Redis."""
     settings = settings or get_settings()
     settings.check_production_safety()
     logging.getLogger("uvicorn.access").addFilter(StripQueryStringFilter())
@@ -43,43 +41,17 @@ def create_app(
         engine = make_engine(settings.database_url.get_secret_value())
         sessionmaker = make_sessionmaker(engine)
         redis_client = redis or Redis.from_url(settings.redis_url.get_secret_value())
-        http_client = http or httpx.AsyncClient(timeout=10.0, follow_redirects=False)
 
         async with sessionmaker() as db, db.begin():
             await ensure_built_in_roles(db)
+        async with sessionmaker() as db, db.begin():
+            await ensure_local_user(db, settings)  # before any request, so parallel first requests can't race
 
         app.state.settings = settings
         app.state.sessionmaker = sessionmaker
         app.state.audit = AuditLog(sessionmaker)
         app.state.secrets = make_secret_store(settings, sessionmaker)
-        app.state.sessions = SessionStore(
-            redis_client, settings.session_idle_seconds, settings.session_absolute_seconds
-        )
-        company = OidcClient(
-            issuer=settings.oidc_issuer,
-            client_id=settings.oidc_client_id,
-            client_secret=settings.oidc_client_secret.get_secret_value(),
-            redirect_uri=settings.redirect_uri,
-            scopes=settings.oidc_scopes,
-            groups_claim=settings.oidc_groups_claim,
-            http=http_client,
-        )
-        app.state.oidc_providers = {"company": company}
-        if settings.google_enabled and settings.google_client_id and settings.google_client_secret:
-            app.state.oidc_providers["google"] = OidcClient(
-                provider_id="google",
-                label="Google",
-                issuer=settings.google_issuer,
-                extra_issuers=("accounts.google.com",),
-                client_id=settings.google_client_id,
-                client_secret=settings.google_client_secret.get_secret_value(),
-                redirect_uri=settings.redirect_uri,
-                scopes="openid email profile",
-                groups_claim="groups",  # unused: Google accounts get roles from CODELENS_GOOGLE_USERS
-                http=http_client,
-                supports_step_up=False,
-                require_verified_email=True,
-            )
+        app.state.rate_limiter = RateLimiter(redis_client)
         app.state.provider = make_provider(settings, redis_client)
         app.state.engine = QueryEngine(
             settings=settings,
@@ -97,8 +69,6 @@ def create_app(
         finally:
             await app.state.provider.close()
             await app.state.secrets.close()
-            if http is None:
-                await http_client.aclose()
             if redis is None:
                 await redis_client.aclose()
             await engine.dispose()
@@ -119,7 +89,7 @@ def create_app(
     async def health() -> dict[str, str]:
         return {"status": "ok"}
 
-    app.include_router(auth.router)
+    app.include_router(session.router)
     app.include_router(me.router)
     app.include_router(sources.router)
     app.include_router(admin_sources.router)
@@ -132,5 +102,4 @@ def create_app(
         mcp_server = build_mcp_server(app, settings)
         mcp_asgi = mcp_http_app(mcp_server, settings)
         app.router.routes.append(Route("/api/mcp", endpoint=mcp_asgi))
-        app.router.routes.append(Route("/.well-known/oauth-protected-resource{rest:path}", endpoint=mcp_asgi))
     return app

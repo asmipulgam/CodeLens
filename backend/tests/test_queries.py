@@ -13,11 +13,12 @@ import pytest
 from fastapi import FastAPI
 from sqlalchemy import select
 
+from app.config import Settings
 from app.models import AuditEvent, Feedback, Role, Source
 from app.sources import connectors
 from app.sources.connectors.base import CostEstimate, ProbeOutcome, QueryOutput
 from app.sources.fields import ConnectionValue
-from tests.conftest import FakeIdP, signed_in
+from tests.conftest import act_as
 
 ORDERS = {
     "namespace": "sales",
@@ -160,9 +161,9 @@ async def audit_rows(app: FastAPI, action: str = "query") -> list[AuditEvent]:
 
 
 async def test_question_is_answered(
-    app: FastAPI, client: httpx.AsyncClient, idp: FakeIdP, fakedb: FakeDb
+    app: FastAPI, client: httpx.AsyncClient, settings: Settings, fakedb: FakeDb
 ) -> None:
-    await signed_in(client, idp, "analyst")
+    act_as(settings, "analyst")
     events = await ask(client, "Total sales by status")
     assert [e["type"] for e in events] == [
         "started",
@@ -201,9 +202,9 @@ async def test_question_is_answered(
 
 
 async def test_business_users_dont_see_queries(
-    client: httpx.AsyncClient, idp: FakeIdP, fakedb: FakeDb
+    client: httpx.AsyncClient, settings: Settings, fakedb: FakeDb
 ) -> None:
-    await signed_in(client, idp, "business")
+    act_as(settings, "business")
     answer = final(await ask(client, "Total sales by status"))["answer"]
     assert "generatedQueries" not in answer
     conversation_id = (await client.get("/api/conversations")).json()[0]["id"]
@@ -212,9 +213,9 @@ async def test_business_users_dont_see_queries(
 
 
 async def test_hidden_columns_are_never_fetched(
-    client: httpx.AsyncClient, idp: FakeIdP, fakedb: FakeDb
+    client: httpx.AsyncClient, settings: Settings, fakedb: FakeDb
 ) -> None:
-    await signed_in(client, idp, "analyst")
+    act_as(settings, "analyst")
     fakedb.output = QueryOutput(["id", "name", "email"], [(1, "Acme", "leak@acme.example")])
     answer = final(await ask(client, "List customers"))["answer"]
     assert 'NULL AS "email"' in fakedb.sql[0]
@@ -225,10 +226,10 @@ async def test_hidden_columns_are_never_fetched(
 
 
 async def test_large_results_are_cut_and_counted(
-    app: FastAPI, client: httpx.AsyncClient, idp: FakeIdP, fakedb: FakeDb
+    app: FastAPI, client: httpx.AsyncClient, settings: Settings, fakedb: FakeDb
 ) -> None:
     await add_source(app, "big", "Big", [ORDERS], roles=["analyst"], row_limit=3)
-    await signed_in(client, idp, "analyst")
+    act_as(settings, "analyst")
     fakedb.output = QueryOutput(["status"], [("a",), ("b",), ("c",), ("d",), ("e",)])
     answer = final(await ask(client, "List orders", sourceIds=["big"]))["answer"]
     assert len(answer["result"]["rows"]) == 3 and answer["result"]["totalRows"] == 9999
@@ -239,9 +240,9 @@ async def test_large_results_are_cut_and_counted(
 
 
 async def test_repeat_questions_come_from_the_cache(
-    app: FastAPI, client: httpx.AsyncClient, idp: FakeIdP, fakedb: FakeDb
+    app: FastAPI, client: httpx.AsyncClient, settings: Settings, fakedb: FakeDb
 ) -> None:
-    await signed_in(client, idp, "analyst")
+    act_as(settings, "analyst")
     first = final(await ask(client, "Total sales by status"))["answer"]
     second = final(await ask(client, "Total sales by status"))["answer"]
     assert second["freshness"]["status"] == "cached" and second["freshness"]["cachedAt"]
@@ -255,20 +256,20 @@ async def test_repeat_questions_come_from_the_cache(
 
 
 async def test_cache_is_not_shared_across_access_levels(
-    client: httpx.AsyncClient, idp: FakeIdP, fakedb: FakeDb
+    client: httpx.AsyncClient, settings: Settings, fakedb: FakeDb
 ) -> None:
-    await signed_in(client, idp, "analyst")
+    act_as(settings, "analyst")
     await ask(client, "Total sales by status")
-    await signed_in(client, idp, "business")
+    act_as(settings, "business")
     answer = final(await ask(client, "Total sales by status"))["answer"]
     assert answer["freshness"]["status"] == "live" and len(fakedb.sql) == 2
 
 
 async def test_cache_can_be_off(
-    app: FastAPI, client: httpx.AsyncClient, idp: FakeIdP, fakedb: FakeDb
+    app: FastAPI, client: httpx.AsyncClient, settings: Settings, fakedb: FakeDb
 ) -> None:
     await add_source(app, "live", "Live", [ORDERS], roles=["analyst"], ttl=0)
-    await signed_in(client, idp, "analyst")
+    act_as(settings, "analyst")
     for _ in range(2):
         answer = final(await ask(client, "Total sales by status", sourceIds=["live"]))["answer"]
         assert answer["freshness"]["status"] == "live"
@@ -282,9 +283,9 @@ async def test_cache_can_be_off(
     "question", ["Delete all cancelled orders", "please update the order amounts", "Drop the customers table"]
 )
 async def test_requests_to_change_data_are_blocked(
-    app: FastAPI, client: httpx.AsyncClient, idp: FakeIdP, fakedb: FakeDb, question: str
+    app: FastAPI, client: httpx.AsyncClient, settings: Settings, fakedb: FakeDb, question: str
 ) -> None:
-    await signed_in(client, idp, "analyst")
+    act_as(settings, "analyst")
     error = final(await ask(client, question))["error"]
     assert error["code"] == "write_blocked"
     assert fakedb.sql == []
@@ -292,35 +293,35 @@ async def test_requests_to_change_data_are_blocked(
 
 
 async def test_no_access_means_no_answer(
-    app: FastAPI, client: httpx.AsyncClient, idp: FakeIdP, fakedb: FakeDb
+    app: FastAPI, client: httpx.AsyncClient, settings: Settings, fakedb: FakeDb
 ) -> None:
-    await signed_in(client, idp, "admin")  # sales was shared with analysts and business users only
+    act_as(settings, "admin")  # sales was shared with analysts and business users only
     error = final(await ask(client, "Total sales by status"))["error"]
     assert error["code"] == "forbidden" and error["canRequestAccess"] is True
     assert fakedb.sql == []
 
 
 async def test_choosing_a_source_you_cant_use_is_ignored(
-    app: FastAPI, client: httpx.AsyncClient, idp: FakeIdP, fakedb: FakeDb
+    app: FastAPI, client: httpx.AsyncClient, settings: Settings, fakedb: FakeDb
 ) -> None:
     await add_source(app, "hr", "HR", [ORDERS], roles=["admin"])
-    await signed_in(client, idp, "analyst")
+    act_as(settings, "analyst")
     answer = final(await ask(client, "Total sales by status", sourceIds=["hr"]))["answer"]
     assert answer["sources"][0]["id"] == "sales"
 
 
 async def test_unanswerable_questions_get_help(
-    client: httpx.AsyncClient, idp: FakeIdP, fakedb: FakeDb
+    client: httpx.AsyncClient, settings: Settings, fakedb: FakeDb
 ) -> None:
-    await signed_in(client, idp, "analyst")
+    act_as(settings, "analyst")
     error = final(await ask(client, "What's the weather in Paris?"))["error"]
     assert error["code"] == "not_understood" and "How many orders are there?" in error["hint"]
 
 
 async def test_database_errors_are_explained(
-    client: httpx.AsyncClient, idp: FakeIdP, fakedb: FakeDb, monkeypatch: pytest.MonkeyPatch
+    client: httpx.AsyncClient, settings: Settings, fakedb: FakeDb, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    await signed_in(client, idp, "analyst")
+    act_as(settings, "analyst")
 
     async def broken(*_: Any) -> QueryOutput:
         raise connectors.ConnectorError("The query took too long and was stopped.")
@@ -334,10 +335,10 @@ async def test_database_errors_are_explained(
 
 
 async def test_ambiguous_questions_ask_which_data(
-    app: FastAPI, client: httpx.AsyncClient, idp: FakeIdP, fakedb: FakeDb
+    app: FastAPI, client: httpx.AsyncClient, settings: Settings, fakedb: FakeDb
 ) -> None:
     await add_source(app, "crm", "CRM", [CUSTOMERS], roles=["analyst"])
-    await signed_in(client, idp, "analyst")
+    act_as(settings, "analyst")
     fakedb.output = QueryOutput(["count"], [(42,)])
     events = await ask(client, "How many customers are there?")
     clarification = final(events)["clarification"]
@@ -356,9 +357,9 @@ async def test_ambiguous_questions_ask_which_data(
 
 
 async def test_expensive_queries_need_confirmation(
-    app: FastAPI, client: httpx.AsyncClient, idp: FakeIdP, fakedb: FakeDb
+    app: FastAPI, client: httpx.AsyncClient, settings: Settings, fakedb: FakeDb
 ) -> None:
-    await signed_in(client, idp, "analyst")
+    act_as(settings, "analyst")
     fakedb.rows_scanned = 50_000_000
     events = await ask(client, "Total sales by status")
     confirmation = final(events)["confirmation"]
@@ -371,9 +372,9 @@ async def test_expensive_queries_need_confirmation(
 
 
 async def test_cancel_stops_a_running_question(
-    app: FastAPI, client: httpx.AsyncClient, idp: FakeIdP, fakedb: FakeDb
+    app: FastAPI, client: httpx.AsyncClient, settings: Settings, fakedb: FakeDb
 ) -> None:
-    await signed_in(client, idp, "analyst")
+    act_as(settings, "analyst")
     fakedb.delay = 5
 
     async def cancel_soon() -> None:
@@ -399,10 +400,10 @@ async def test_cancel_stops_a_running_question(
 # ── history, saved questions, export, feedback ─────────────────────────────
 
 
-async def test_conversations_are_private(
-    app: FastAPI, client: httpx.AsyncClient, idp: FakeIdP, fakedb: FakeDb
+async def test_conversations(
+    app: FastAPI, client: httpx.AsyncClient, settings: Settings, fakedb: FakeDb
 ) -> None:
-    await signed_in(client, idp, "analyst")
+    act_as(settings, "analyst")
     events = await ask(client, "Total sales by status")
     conversation_id = events[0]["conversationId"]
     follow_up = await ask(client, "How many orders are there?", conversationId=conversation_id)
@@ -415,22 +416,12 @@ async def test_conversations_are_private(
     )
     assert renamed.json()["pinned"] is True
 
-    await signed_in(client, idp, "business")
-    assert (await client.get(f"/api/conversations/{conversation_id}")).status_code == 404
-    hijack = await client.post(
-        "/api/queries", json={"question": "x", "sourceIds": [], "conversationId": conversation_id}
-    )
-    assert hijack.status_code == 404
-    assert (await client.post(f"/api/queries/{events[0]['queryId']}/refresh", json={})).status_code == 404
-    assert (await client.get("/api/conversations")).json() == []
-
-    await signed_in(client, idp, "analyst")
     assert (await client.delete(f"/api/conversations/{conversation_id}")).status_code == 204
     assert (await client.get("/api/conversations")).json() == []
 
 
-async def test_saved_questions(client: httpx.AsyncClient, idp: FakeIdP, fakedb: FakeDb) -> None:
-    await signed_in(client, idp, "analyst")
+async def test_saved_questions(client: httpx.AsyncClient, settings: Settings, fakedb: FakeDb) -> None:
+    act_as(settings, "analyst")
     created = await client.post(
         "/api/saved-questions", json={"question": "Total sales by status", "sourceIds": ["sales", "not-mine"]}
     )
@@ -440,33 +431,31 @@ async def test_saved_questions(client: httpx.AsyncClient, idp: FakeIdP, fakedb: 
     )
     assert again.status_code == 200 and again.json()["id"] == created.json()["id"]
     assert len((await client.get("/api/saved-questions")).json()) == 1
-    await signed_in(client, idp, "business")
-    await client.delete(f"/api/saved-questions/{created.json()['id']}")  # someone else's: no effect
-    await signed_in(client, idp, "analyst")
-    assert len((await client.get("/api/saved-questions")).json()) == 1
+    await client.delete(f"/api/saved-questions/{created.json()['id']}")
+    assert (await client.get("/api/saved-questions")).json() == []
 
 
-async def test_export(app: FastAPI, client: httpx.AsyncClient, idp: FakeIdP, fakedb: FakeDb) -> None:
-    await signed_in(client, idp, "analyst")
+async def test_export(app: FastAPI, client: httpx.AsyncClient, settings: Settings, fakedb: FakeDb) -> None:
+    act_as(settings, "analyst")
     fakedb.output = QueryOutput(["status", "total_amount"], [("=cmd|' /C calc'!A0", 5), ("paid", 7)])
     answer = final(await ask(client, "Total sales by status"))["answer"]
     response = await client.post(f"/api/queries/{answer['queryId']}/export", json={"format": "csv"})
     assert response.status_code == 200
     assert response.headers["content-disposition"].startswith('attachment; filename="codelens-export-')
     text = response.content.decode("utf-8-sig")
-    assert text.startswith("Confidential — exported from CodeLens by Marcus Lee <marcus@example.com>")
+    assert text.startswith("Confidential — exported from CodeLens by CodeLens User <local@codelens>")
     assert "\r\n'=cmd" in text
     [event] = await audit_rows(app, "export")
     assert event.rows_returned == 2
 
-    await signed_in(client, idp, "business")
+    act_as(settings, "business")
     business_answer = final(await ask(client, "Total sales by status"))["answer"]
     denied = await client.post(f"/api/queries/{business_answer['queryId']}/export", json={"format": "csv"})
     assert denied.status_code == 403
 
 
-async def test_feedback(app: FastAPI, client: httpx.AsyncClient, idp: FakeIdP, fakedb: FakeDb) -> None:
-    await signed_in(client, idp, "analyst")
+async def test_feedback(app: FastAPI, client: httpx.AsyncClient, settings: Settings, fakedb: FakeDb) -> None:
+    act_as(settings, "analyst")
     answer = final(await ask(client, "Total sales by status"))["answer"]
     response = await client.post(
         "/api/feedback",
@@ -481,16 +470,15 @@ async def test_feedback(app: FastAPI, client: httpx.AsyncClient, idp: FakeIdP, f
     async with app.state.sessionmaker() as db:
         [item] = list(await db.scalars(select(Feedback)))
     assert (item.rating, item.reason, item.comment) == ("down", "wrong_numbers", "Looks low")
-    await signed_in(client, idp, "business")
-    other = await client.post("/api/feedback", json={"queryId": answer["queryId"], "rating": "up"})
-    assert other.status_code == 404
+    unknown = await client.post("/api/feedback", json={"queryId": "q-made-up", "rating": "up"})
+    assert unknown.status_code == 404
 
 
 async def test_questions_are_rate_limited(
-    app: FastAPI, client: httpx.AsyncClient, idp: FakeIdP, fakedb: FakeDb
+    app: FastAPI, client: httpx.AsyncClient, settings: Settings, fakedb: FakeDb
 ) -> None:
     app.state.settings.questions_per_minute = 2
-    await signed_in(client, idp, "analyst")
+    act_as(settings, "analyst")
     statuses = [
         (
             await client.post("/api/queries", json={"question": "Total sales by status", "sourceIds": []})
@@ -500,11 +488,9 @@ async def test_questions_are_rate_limited(
     assert statuses == [200, 200, 429]
 
 
-async def test_question_validation(client: httpx.AsyncClient, idp: FakeIdP, fakedb: FakeDb) -> None:
-    await signed_in(client, idp, "analyst")
+async def test_question_validation(client: httpx.AsyncClient, settings: Settings, fakedb: FakeDb) -> None:
+    act_as(settings, "analyst")
     assert (await client.post("/api/queries", json={"question": "", "sourceIds": []})).status_code == 422
     assert (
         await client.post("/api/queries", json={"question": "x" * 2001, "sourceIds": []})
     ).status_code == 422
-    del client.headers["X-CSRF-Token"]
-    assert (await client.post("/api/queries", json={"question": "hi", "sourceIds": []})).status_code == 403

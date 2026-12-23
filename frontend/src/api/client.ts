@@ -1,10 +1,4 @@
-/**
- * Thin fetch wrapper for the CodeLens API.
- *
- * Security model: the backend (BFF) owns the identity-provider tokens. The browser only holds
- * an HttpOnly, Secure, SameSite=Strict session cookie, which JavaScript cannot read. A CSRF token
- * from the session endpoint is kept in memory and sent on every state-changing request.
- */
+/** Thin fetch wrapper for the CodeLens API. There is no sign-in, so requests carry no credentials. */
 
 export const API_BASE = '/api';
 
@@ -22,24 +16,7 @@ export class ApiError extends Error {
   }
 }
 
-let csrfToken: string | null = null;
-
-export function setCsrfToken(token: string | null) {
-  csrfToken = token;
-}
-
-type UnauthorizedHandler = (error: ApiError) => void;
-let unauthorizedHandler: UnauthorizedHandler | null = null;
-
-/** Called when any request (other than the session check) returns 401. */
-export function setUnauthorizedHandler(handler: UnauthorizedHandler | null) {
-  unauthorizedHandler = handler;
-}
-
-const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
-
 function defaultCode(status: number): string {
-  if (status === 401) return 'unauthorized';
   if (status === 403) return 'forbidden';
   if (status === 404) return 'not_found';
   if (status === 409) return 'conflict';
@@ -83,7 +60,6 @@ export async function apiFetch(path: string, init: ApiRequestInit = {}): Promise
     headers.set('Content-Type', 'application/json');
     body = JSON.stringify(json);
   }
-  if (!SAFE_METHODS.has(method) && csrfToken) headers.set('X-CSRF-Token', csrfToken);
 
   let response: Response;
   try {
@@ -101,11 +77,7 @@ export async function apiFetch(path: string, init: ApiRequestInit = {}): Promise
     throw new ApiError(0, 'network_error', 'Cannot reach CodeLens. Check your connection and try again.');
   }
 
-  if (!response.ok) {
-    const error = await toApiError(response);
-    if (response.status === 401 && !path.startsWith('/auth/session')) unauthorizedHandler?.(error);
-    throw error;
-  }
+  if (!response.ok) throw await toApiError(response);
   return response;
 }
 

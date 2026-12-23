@@ -14,7 +14,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.audit import AuditLog, AuditRecord
-from app.auth.deps import Principal, require_permission, require_recent_auth
+from app.auth.deps import Principal, require_permission
 from app.db import get_db
 from app.errors import ApiError, not_found
 from app.models import Role, Source, utcnow
@@ -31,14 +31,6 @@ CACHE_TTL_OPTIONS = (0, 60, 300, 900, 3600, 21_600, 86_400)
 
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=128)]
 ShortText = Annotated[str, StringConstraints(max_length=1000)]
-
-
-async def admin_with_recent_auth(principal: Admin, request: Request) -> Principal:
-    """Sensitive changes need the admin role AND a recent sign-in (step-up)."""
-    return await require_recent_auth(principal, request)
-
-
-RecentAdmin = Annotated[Principal, Depends(admin_with_recent_auth)]
 
 
 # ── request / response shapes (camelCase to match the frontend) ──────────────
@@ -317,7 +309,7 @@ async def get_source(source_id: str, _: Admin, db: Db) -> AdminSourceDetailOut:
 
 @router.post("", response_model=AdminSourceDetailOut, status_code=201)
 async def create_source(
-    body: SourceConfigIn, principal: RecentAdmin, db: Db, request: Request
+    body: SourceConfigIn, principal: Admin, db: Db, request: Request
 ) -> AdminSourceDetailOut:
     describe = _clean_describe(body)
     resolved = await _resolve(request, body.type, body.connection, body.secrets, None)
@@ -365,7 +357,7 @@ async def create_source(
 
 @router.put("/{source_id}", response_model=AdminSourceDetailOut)
 async def update_source(
-    source_id: str, body: SourceConfigIn, principal: RecentAdmin, db: Db, request: Request
+    source_id: str, body: SourceConfigIn, principal: Admin, db: Db, request: Request
 ) -> AdminSourceDetailOut:
     source = await _get_source(db, source_id)
     if body.type != source.type:
@@ -419,8 +411,6 @@ async def set_enabled(
     source_id: str, body: EnabledIn, principal: Admin, db: Db, request: Request
 ) -> AdminSourceOut:
     source = await _get_source(db, source_id)
-    if body.enabled and not source.enabled:
-        await require_recent_auth(principal, request)  # re-enabling is sensitive
     if body.enabled != source.enabled:
         source.enabled = body.enabled
         await db.commit()
@@ -437,7 +427,7 @@ async def set_enabled(
 
 
 @router.delete("/{source_id}", status_code=204)
-async def delete_source(source_id: str, principal: RecentAdmin, db: Db, request: Request) -> Response:
+async def delete_source(source_id: str, principal: Admin, db: Db, request: Request) -> Response:
     source = await _get_source(db, source_id)
     try:
         await _store(request).delete(source.secret_namespace, list(source.secret_status))

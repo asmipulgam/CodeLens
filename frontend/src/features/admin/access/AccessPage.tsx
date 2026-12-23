@@ -19,7 +19,7 @@ export function AccessPage() {
     <div className="space-y-6">
       <PageHeader
         title="Users & access"
-        description="People and groups come from your company sign-in. Roles decide what each person can do in CodeLens and which data sources they can ask about."
+        description="Roles decide what CodeLens lets you do and which data sources can be asked about."
       />
       <Tabs defaultValue={pendingCount > 0 ? 'requests' : 'users'} key={pending.isPending ? 'loading' : 'ready'}>
         <TabsList>

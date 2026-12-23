@@ -1,60 +1,20 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, Check, ShieldCheck } from 'lucide-react';
+import { ArrowLeft, Check } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Link, useBlocker, useLocation, useNavigate, useParams } from 'react-router';
+import { Link, useBlocker, useNavigate, useParams } from 'react-router';
 import { toast } from 'sonner';
 import { errorMessage } from '@/api/client';
-import { adminCreateSource, adminGetSource, adminUpdateSource, loginUrl } from '@/api/endpoints';
+import { adminCreateSource, adminGetSource, adminUpdateSource } from '@/api/endpoints';
 import { qk } from '@/api/queryKeys';
 import type { AdminSourceDetail, SourceType } from '@/api/types';
 import { Button } from '@/components/ui/button';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { Callout, PageHeader, PageLoader } from '@/components/ui/misc';
-import { useSession } from '@/auth/session';
 import { cn } from '@/lib/cn';
 import { AccessStep, ConnectionStep, DescribeStep, ExposeStep, TestStep, TypeStep } from './WizardSteps';
 import { STEPS, initialState, stepErrors, toInput, withType, type WizardState } from './wizardState';
 
-/**
- * Saving a data source needs a recent sign-in (the server answers 401 step_up_required otherwise).
- * Re-authenticating means leaving the page, which would lose everything typed into the wizard, so
- * ask for it up front unless there is comfortably enough time left to finish.
- */
-const STEP_UP_MARGIN_MS = 20 * 60_000;
-
-function useNeedsStepUp(): boolean {
-  const session = useSession();
-  const [openedAt] = useState(() => Date.now());
-  return Date.parse(session.recentAuthUntil) - openedAt < STEP_UP_MARGIN_MS;
-}
-
-function StepUpRequired() {
-  const location = useLocation();
-  const reauthenticate = () => {
-    window.location.assign(loginUrl(location.pathname + location.search, { reauthenticate: true }));
-  };
-  return (
-    <div className="space-y-6">
-      <Link to="/admin/sources" className="inline-flex items-center gap-1 text-sm text-fg-secondary hover:text-fg">
-        <ArrowLeft className="size-4" aria-hidden="true" /> Data sources
-      </Link>
-      <div className="max-w-xl space-y-4 rounded-xl border border-line bg-surface p-6 shadow-sm">
-        <h1 className="flex items-center gap-2 text-lg font-semibold">
-          <ShieldCheck className="size-5 text-primary" aria-hidden="true" /> Confirm it's you first
-        </h1>
-        <p className="text-sm text-fg-secondary">
-          Connecting or changing a data source gives people access to company data, so CodeLens asks you to sign in
-          again before you start. You'll come straight back here.
-        </p>
-        <Button onClick={reauthenticate}>Sign in again</Button>
-      </div>
-    </div>
-  );
-}
-
 export function SourceWizardPage() {
-  const needsStepUp = useNeedsStepUp();
-  if (needsStepUp) return <StepUpRequired />;
   return <SourceWizardLoader />;
 }
 

@@ -13,13 +13,13 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.audit import AuditLog, AuditRecord
-from app.auth.deps import CurrentPrincipal, Principal, require_permission, store_of
-from app.auth.sessions import SessionStore
+from app.auth.deps import CurrentPrincipal, Principal, require_permission
 from app.db import get_db
 from app.errors import ApiError, not_found, rate_limited
 from app.models import Conversation, Feedback, Message, QueryRecord, utcnow
 from app.pipeline import results
 from app.pipeline.engine import Asker, QueryEngine
+from app.ratelimit import RateLimiter
 
 router = APIRouter(prefix="/api", tags=["questions"])
 Db = Annotated[AsyncSession, Depends(get_db)]
@@ -90,8 +90,8 @@ def _stream(request: Request, principal: Principal, query_id: str, mode: str) ->
 # ── shared by the web API and the MCP server, so both follow exactly the same rules ──
 
 
-async def check_question_rate(store: SessionStore, limit: int, user_id: str) -> None:
-    if await store.hit_rate_limit(f"ask:{user_id}", limit):
+async def check_question_rate(limiter: RateLimiter, limit: int, user_id: str) -> None:
+    if await limiter.hit(f"ask:{user_id}", limit):
         raise rate_limited()
 
 
@@ -198,7 +198,7 @@ async def start_confirm(db: AsyncSession, record: QueryRecord) -> None:
 
 async def _check_rate(request: Request, principal: Principal) -> None:
     limit = request.app.state.settings.questions_per_minute
-    await check_question_rate(store_of(request), limit, principal.user.id)
+    await check_question_rate(request.app.state.rate_limiter, limit, principal.user.id)
 
 
 async def _own_query(db: AsyncSession, query_id: str, principal: Principal) -> QueryRecord:

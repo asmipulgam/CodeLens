@@ -1,15 +1,15 @@
 # CodeLens — backend
 
-The API behind the CodeLens frontend: sign-in, permissions, and (in later phases) turning questions into
+The API behind the CodeLens frontend: roles and permissions (there is no sign-in), and (in later phases) turning questions into
 safe read-only database queries. It implements [`../frontend/docs/api-contract.md`](../frontend/docs/api-contract.md).
 
-Python 3.12 · FastAPI · SQLAlchemy 2 + Alembic (PostgreSQL) · Redis · OpenID Connect · LangChain + Azure OpenAI (phase 3)
+Python 3.12 · FastAPI · SQLAlchemy 2 + Alembic (PostgreSQL) · Redis · LangChain + Azure OpenAI (phase 3)
 
 ## Status
 
 | Phase | What | Status |
 |---|---|---|
-| 1 | Foundation: config, errors, app database, sign-in (OIDC + PKCE), sessions, CSRF, audit log | **Done** |
+| 1 | Foundation: config, errors, app database, roles, audit log (sign-in was later removed) | **Done** |
 | 2 | Data sources: admin wizard endpoints, Azure Key Vault, read-only connection test, schema discovery, catalog | **Done** (PostgreSQL + MySQL) |
 | 3 | Asking: streaming pipeline, query validation, masking, Azure OpenAI (LangChain), caches, conversations, export | **Done** |
 | + | MCP server: AI assistants (Claude, Copilot, Cursor) ask questions through CodeLens | **Done** |
@@ -29,7 +29,7 @@ Needs [uv](https://docs.astral.sh/uv/) and Docker.
 cd backend
 cp .env.example .env
 # set CODELENS_LOCAL_SECRETS_KEY in .env (the command to generate one is next to it)
-docker compose up -d --wait          # app Postgres (5433), Redis, Keycloak (8080), sample DBs — localhost only
+docker compose up -d --wait          # app Postgres (5433), Redis, sample DBs — localhost only
 uv run alembic upgrade head          # create the tables
 uv run uvicorn --factory app.main:create_app --port 8000 --reload
 ```
@@ -44,24 +44,16 @@ npm run dev:api                      # http://localhost:5173, proxies /api to lo
 If port 8000 is busy, run uvicorn with `--port 8765` and start the frontend with
 `VITE_API_PROXY_TARGET=http://localhost:8765 npm run dev:api`.
 
-Open http://localhost:5173. With `CODELENS_DEV_AUTO_LOGIN=true` in `.env` you go straight to the home page as
-**Local Developer** (roles from `CODELENS_DEV_AUTO_LOGIN_ROLES`, admin by default) — no sign-in page. This is for
-development only: production refuses to start with it on. Set it to `false` (and restart) to sign in with a demo
-account instead (password `codelens-dev` for all):
+Open http://localhost:5173. There is no sign-in: every request acts as one built-in user, **CodeLens User**,
+with the roles in `CODELENS_LOCAL_USER_ROLES` (admin + analyst by default). Change that list and restart to see
+the app as another role (`business`, `analyst`, `admin`, `auditor`).
 
-| Username | Keycloak group | CodeLens role |
-|---|---|---|
-| `priya` | codelens-business | Business user |
-| `marcus` | codelens-analysts | Analyst |
-| `dana` | codelens-admins | Admin |
-| `sam` | codelens-auditors | Auditor |
-| `alex` | marketing | none — sign-in is refused with "no access" |
-
-Keycloak's admin console is at http://localhost:8080 (admin / admin). All of this is development-only.
+**Anyone who can reach the backend has those roles**, so run it only where access is already limited (localhost,
+a private network or a VPN).
 
 ### Sample databases to connect
 
-Sign in as `dana`, open **Admin → Data sources → Add**, and use one of these (TLS option: *Require encryption* —
+Open **Admin → Data sources → Add**, and use one of these (TLS option: *Require encryption* —
 the samples use self-signed certificates, so the verifying options correctly fail):
 
 | | PostgreSQL | MySQL |
@@ -75,7 +67,7 @@ the samples use self-signed certificates, so the verifying options correctly fai
 
 | Command | What it does |
 |---|---|
-| `uv run pytest` | Tests (SQLite + in-memory Redis + a fake sign-in provider that signs real tokens). Connector tests run against the sample databases when they're up, and are skipped otherwise |
+| `uv run pytest` | Tests (SQLite + in-memory Redis; `act_as` in conftest picks the local user's role). Connector tests run against the sample databases when they're up, and are skipped otherwise |
 | `uv run ruff check . && uv run ruff format --check .` | Lint and formatting |
 | `uv run mypy app` | Type check (strict) |
 | `uv run alembic revision --autogenerate -m "…"` | New migration after changing `app/models.py` |
@@ -87,64 +79,15 @@ Dependencies are locked with hashes in `uv.lock`.
 
 All settings are environment variables prefixed `CODELENS_` (see [`.env.example`](.env.example) and
 [`app/config.py`](app/config.py)). With `CODELENS_ENVIRONMENT=production` the app **refuses to start**
-unless the public URL and identity provider use https, cookies are `Secure`, and the client secret is
-not the development value.
+unless the public URL uses https, data-source secrets live in Azure Key Vault and data sources on local
+addresses are refused.
 
-### Sign in with Google (approved addresses only)
+## Who is using CodeLens
 
-Besides the company sign-in, CodeLens can offer **Sign in with Google** for a short list of specific Google
-accounts (for example contractors or personal Gmail addresses). Anyone not on the list is refused and the
-attempt is audited. Rules:
-
-- Each address is listed with its roles: `CODELENS_GOOGLE_USERS={"someone@gmail.com":["business"]}`.
-  Matching ignores upper/lower case, and Google must have verified the address.
-- **Google accounts can never be admins** — not through the list (the app refuses to start) and not by a later
-  manual role change (the admin role is ignored for Google sessions). Google can't be made to force a fresh
-  login with MFA, which admin changes require, so admins use the company sign-in.
-- The button only appears when a client id, secret and at least one address are set.
-
-To set it up:
-
-1. In [Google Cloud Console](https://console.cloud.google.com/) → *APIs & Services* → *OAuth consent screen*,
-   create an **External** app and leave it in **Testing**, adding the approved addresses as *test users*
-   (a second allow-list, enforced by Google).
-2. *Credentials* → *Create credentials* → *OAuth client ID* → **Web application**, with authorised redirect URI
-   `http://localhost:5173/api/auth/callback` (and `https://<codelens-host>/api/auth/callback` in production).
-3. Put the client id and secret in `CODELENS_GOOGLE_CLIENT_ID` / `CODELENS_GOOGLE_CLIENT_SECRET` and list the
-   addresses in `CODELENS_GOOGLE_USERS`. Restart the backend.
-
-### Switching to the company's sign-in provider
-
-Register CodeLens as a *confidential web app* with:
-
-- redirect URI `https://<codelens-host>/api/auth/callback`
-- post-logout redirect URI `https://<codelens-host>/login?reason=signed_out`
-- PKCE (S256) allowed, and group membership included in the ID token
-
-then set `CODELENS_OIDC_ISSUER`, `CODELENS_OIDC_CLIENT_ID`, `CODELENS_OIDC_CLIENT_SECRET`,
-`CODELENS_OIDC_GROUPS_CLAIM` and `CODELENS_GROUP_ROLE_MAP`. No code changes.
-
-- **Microsoft Entra ID**: issuer `https://login.microsoftonline.com/<tenant-id>/v2.0`. Either emit the `groups`
-  claim (values are group object IDs — map those IDs) or define app roles and set the claim to `roles`.
-- **Okta**: issuer `https://<org>.okta.com/oauth2/default`; add a `groups` claim to the ID token.
-
-## How sign-in works
-
-1. `GET /api/auth/login` creates a random `state`, `nonce` and PKCE verifier, stores them in Redis for
-   10 minutes, ties them to the browser with an `HttpOnly` cookie, and redirects to the identity provider.
-2. `GET /api/auth/callback` takes the stored transaction (once only), checks it belongs to this browser,
-   exchanges the code (with the PKCE verifier and client secret), and validates the ID token: signature
-   against the provider's published keys, issuer, audience/azp, expiry, nonce — and for step-up, that the
-   person really re-authenticated.
-3. The user's groups are mapped to roles. Nobody in a mapped group (and no default roles) → refused and audited.
-4. A new random session id goes in an `HttpOnly; Secure; SameSite=Strict` cookie (`__Host-` prefixed).
-   Redis stores only a SHA-256 of it. No access or refresh tokens are kept; nothing token-like reaches the browser.
-5. Every API call re-loads the user and roles from the database, so disabling a user or changing a role
-   takes effect on their next click. Sessions end after 15 minutes idle or 8 hours, whichever is first.
-6. Writes need the `X-CSRF-Token` header (from `GET /api/auth/session`) and, if present, a matching `Origin`.
-7. `POST /api/auth/logout` deletes the session and returns the provider's sign-out URL.
-
-Admin changes to data sources need `canAdmin` **and** a sign-in within the last 30 minutes (step-up).
+There is no authentication. `GET /api/session` returns the built-in local user (`u-local`), created at startup,
+with the roles in `CODELENS_LOCAL_USER_ROLES`. Every endpoint, and the MCP server, acts as that user, so roles
+still decide which data sources can be queried, who sees generated SQL and who can export, and every action is
+still audited (as that user). There are no cookies, CSRF tokens, session timeouts or step-up checks.
 
 ## Data sources
 
@@ -231,31 +174,14 @@ rate limit is shared with the web app, and every answer is audited with "via MCP
 see the rest in CodeLens, and the conversation shows up in the person's CodeLens history.
 
 **Off by default** (`CODELENS_MCP_ENABLED`): answers go to whichever AI model the employee's assistant uses,
-not only the company's Azure OpenAI. Turn it on once the company has approved the assistants, and list their
-app ids in `CODELENS_MCP_ALLOWED_CLIENT_IDS` so tokens issued to any other app are refused.
+not only the company's Azure OpenAI. Turn it on once the company has approved the assistants.
 
-**Sign-in.** CodeLens is an OAuth 2.1 resource server. An assistant that gets `401` reads
-`/.well-known/oauth-protected-resource/api/mcp`, signs the person in at the company identity provider
-(Authorization Code + PKCE), and sends the access token as `Authorization: Bearer …`. A token is accepted only
-if the company provider signed it, it hasn't expired, its `aud` is the MCP endpoint (`CODELENS_MCP_AUDIENCE`
-to override; this stops tokens for other apps — including the web sign-in — being replayed), it is an access
-token (not an ID or refresh token), and, if configured, it was issued to an approved app. Roles come from the
-token's groups exactly as at web sign-in, so moving someone out of a group takes effect on their next call.
-Google sign-in doesn't apply here (Google access tokens can't be checked offline); Google-only users use the
-web app. Requests must name CodeLens's own host (DNS-rebinding protection).
-
-**Identity provider setup** (production, Entra ID): register an app for the assistants (public client,
-PKCE, redirect URIs of the approved assistants), expose an API whose Application ID URI is the MCP URL (or set
-`CODELENS_MCP_AUDIENCE` to it), include the groups claim in access tokens, and put its client id in
-`CODELENS_MCP_ALLOWED_CLIENT_IDS`. Route `/.well-known/oauth-protected-resource/*` to the backend as well as
-`/api/*`. The dev Keycloak realm has this set up as the `codelens-mcp` client (audience mapper + groups); if
-your Keycloak was started before it was added, re-import with `docker compose up -d --force-recreate keycloak`
-(this resets the dev Keycloak to the realm file).
+**No sign-in.** Like the web app, every tool call acts as the built-in local user; assistants connect without a
+token. Requests must name CodeLens's own host (DNS-rebinding protection).
 
 ### Connecting an assistant locally
 
-With `CODELENS_DEV_AUTO_LOGIN=true` (development only) assistants connect without signing in, as Local
-Developer. Turn MCP on with `CODELENS_MCP_ENABLED=true`, then:
+Turn MCP on with `CODELENS_MCP_ENABLED=true`, then:
 
 - **Claude Code:** `claude mcp add --transport http codelens http://localhost:5173/api/mcp`
 - **VS Code (Copilot agent mode):** `.vscode/mcp.json` →
@@ -294,14 +220,15 @@ app/
   errors.py       {code, message} errors, never stack traces
   middleware.py   security headers, no-store, body size cap, log scrubbing
   db.py, models.py, audit.py
-  auth/           oidc.py (the OIDC client), sessions.py (Redis), deps.py (guards), roles.py, return_to.py
-  api/            auth.py, me.py, sources.py, admin_sources.py, admin_roles.py, queries.py, conversations.py
-  mcp_server.py   MCP server for AI assistants: token checks, tools (reuses api/ and pipeline/)
+  auth/           deps.py (the local user and permission guards), roles.py
+  ratelimit.py    fixed-window rate limit in Redis
+  api/            session.py, me.py, sources.py, admin_sources.py, admin_roles.py, queries.py, conversations.py
+  mcp_server.py   MCP server for AI assistants: tools (reuses api/ and pipeline/)
   pipeline/       engine.py (the question flow), sql_guard.py (query checks), results.py (tables, charts, CSV)
   llm/            base.py, standin.py, azure.py (LangChain + Azure OpenAI), cache.py (LangChain Redis cache)
   sources/        fields.py (allowed settings per type), service.py, connectors/ (postgres, mysql)
   secrets/        store.py (Azure Key Vault, local encrypted store)
 migrations/       Alembic (first migration also installs the audit-log triggers)
-dev/              Keycloak realm with demo users; sample Postgres/MySQL seed data
+dev/              sample Postgres/MySQL seed data
 tests/
 ```

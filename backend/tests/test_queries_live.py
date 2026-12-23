@@ -9,8 +9,9 @@ import httpx
 from fastapi import FastAPI
 from sqlalchemy import select
 
+from app.config import Settings
 from app.models import Role, Source
-from tests.conftest import FakeIdP, signed_in
+from tests.conftest import act_as
 from tests.test_connectors_live import needs_mysql, needs_pg
 from tests.test_queries import ask, final
 
@@ -61,7 +62,7 @@ async def _source(
 
 
 @needs_pg
-async def test_live_postgres(app: FastAPI, client: httpx.AsyncClient, idp: FakeIdP) -> None:
+async def test_live_postgres(app: FastAPI, client: httpx.AsyncClient, settings: Settings) -> None:
     numeric = {
         "amount": "numeric(12,2)",
         "id": "integer",
@@ -108,7 +109,7 @@ async def test_live_postgres(app: FastAPI, client: httpx.AsyncClient, idp: FakeI
             },
         ],
     )
-    await signed_in(client, idp, "analyst")
+    act_as(settings, "analyst")
 
     count = final(await ask(client, "How many orders are there?"))["answer"]
     assert count["result"]["rows"] == [{"count": 5000}]
@@ -129,7 +130,7 @@ async def test_live_postgres(app: FastAPI, client: httpx.AsyncClient, idp: FakeI
 
 
 @needs_mysql
-async def test_live_mysql(app: FastAPI, client: httpx.AsyncClient, idp: FakeIdP) -> None:
+async def test_live_mysql(app: FastAPI, client: httpx.AsyncClient, settings: Settings) -> None:
     await _source(
         app,
         "my",
@@ -164,7 +165,7 @@ async def test_live_mysql(app: FastAPI, client: httpx.AsyncClient, idp: FakeIdP)
             },
         ],
     )
-    await signed_in(client, idp, "analyst")
+    act_as(settings, "analyst")
     answer = final(await ask(client, "Total sales by status"))["answer"]
     assert {r["status"]: r["total_amount"] for r in answer["result"]["rows"]} == {
         "paid": 4200,

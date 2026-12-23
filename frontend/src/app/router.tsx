@@ -1,9 +1,7 @@
 import { Compass } from 'lucide-react';
 import { lazy } from 'react';
-import { Link, Navigate, Outlet, createBrowserRouter } from 'react-router';
-import { AuthProvider } from '@/auth/AuthProvider';
-import { LoginPage } from '@/auth/LoginPage';
-import { RequireAuth, RequirePermission } from '@/auth/session';
+import { Link, Navigate, createBrowserRouter } from 'react-router';
+import { RequirePermission, SessionProvider } from '@/auth/session';
 import { buttonClass } from '@/components/ui/button';
 import { EmptyState } from '@/components/ui/misc';
 import { AskPage } from '@/features/ask/AskPage';
@@ -41,26 +39,14 @@ function NotFound() {
   );
 }
 
-function AuthRoot() {
-  return (
-    <AuthProvider>
-      <Outlet />
-    </AuthProvider>
-  );
-}
-
 export const router = createBrowserRouter([
   {
-    element: <AuthRoot />,
+    element: (
+      <SessionProvider>
+        <AppLayout />
+      </SessionProvider>
+    ),
     children: [
-      { path: '/login', element: <LoginPage /> },
-      {
-        element: (
-          <RequireAuth>
-            <AppLayout />
-          </RequireAuth>
-        ),
-        children: [
           { index: true, element: <Navigate to="/ask" replace /> },
           { path: 'ask', element: <AskPage /> },
           { path: 'ask/:conversationId', element: <AskPage /> },
@@ -93,8 +79,6 @@ export const router = createBrowserRouter([
             ),
           },
           { path: '*', element: <NotFound /> },
-        ],
-      },
     ],
   },
 ],

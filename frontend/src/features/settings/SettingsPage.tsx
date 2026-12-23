@@ -1,17 +1,14 @@
-import { LogOut, Monitor, Moon, ShieldCheck, Sun } from 'lucide-react';
+import { Monitor, Moon, ShieldCheck, Sun } from 'lucide-react';
 import type { Preferences } from '@/api/types';
 import { useTheme } from '@/app/theme';
-import { useAuth } from '@/auth/AuthProvider';
 import { useSession } from '@/auth/session';
 import { SourceTypeIcon } from '@/components/SourceBits';
 import { Badge } from '@/components/ui/badge';
-import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Checkbox } from '@/components/ui/checkbox';
 import { PageHeader, Segmented, Skeleton } from '@/components/ui/misc';
 import { Switch } from '@/components/ui/switch';
 import { usePreferences, useSources, useUpdatePreferences } from '@/features/shared/hooks';
-import { formatDateTime } from '@/lib/format';
 
 const ROLE_LABELS: Record<string, string> = {
   business: 'Business user',
@@ -21,9 +18,7 @@ const ROLE_LABELS: Record<string, string> = {
 };
 
 export function SettingsPage() {
-  const session = useSession();
-  const { user } = session;
-  const { logout } = useAuth();
+  const { user } = useSession();
   const { theme, setTheme } = useTheme();
   const preferences = usePreferences();
   const update = useUpdatePreferences();
@@ -128,7 +123,7 @@ export function SettingsPage() {
       <Card>
         <CardHeader>
           <CardTitle>Account</CardTitle>
-          <CardDescription>Managed by your company sign-in. Contact IT to change these details.</CardDescription>
+          <CardDescription>CodeLens has no sign-in: everyone uses this built-in account.</CardDescription>
         </CardHeader>
         <CardContent>
           <dl className="grid gap-3 text-sm sm:grid-cols-[10rem_1fr]">
@@ -144,15 +139,7 @@ export function SettingsPage() {
                 </Badge>
               ))}
             </dd>
-            <dt className="text-fg-secondary">Session ends</dt>
-            <dd>
-              {formatDateTime(session.expiresAt)} (or after {Math.round(session.idleTimeoutSeconds / 60)} minutes of
-              inactivity)
-            </dd>
           </dl>
-          <Button variant="outline" className="mt-5" onClick={() => void logout('signed_out')}>
-            <LogOut aria-hidden="true" /> Sign out
-          </Button>
         </CardContent>
       </Card>
 
@@ -167,7 +154,7 @@ export function SettingsPage() {
             <li>CodeLens only reads data. It can never change or delete records.</li>
             <li>You only see data your role allows. Sensitive fields may be hidden.</li>
             <li>Your questions, the data sources used and any exports are recorded in the audit log.</li>
-            <li>Nothing from the database is stored in your browser; signing out clears it from memory.</li>
+            <li>Nothing from the database is stored in your browser; closing the tab clears it from memory.</li>
           </ul>
         </CardContent>
       </Card>

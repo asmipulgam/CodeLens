@@ -27,19 +27,6 @@ export interface SessionUser {
 
 export interface Session {
   user: SessionUser;
-  /** Sent back in the X-CSRF-Token header on every state-changing request. Kept in memory only. */
-  csrfToken: string;
-  /** Absolute session expiry (ISO). */
-  expiresAt: string;
-  idleTimeoutSeconds: number;
-  /** Until when sensitive admin changes are allowed without signing in again (step-up). ISO. */
-  recentAuthUntil: string;
-}
-
-/** A way to sign in, as offered by the backend (e.g. the company provider, Google). */
-export interface AuthProvider {
-  id: string;
-  label: string;
 }
 
 export interface Preferences {

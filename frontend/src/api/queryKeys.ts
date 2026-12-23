@@ -5,7 +5,6 @@ export const NEW_CONVERSATION = 'new';
 
 export const qk = {
   session: ['session'] as const,
-  authProviders: ['auth-providers'] as const,
   preferences: ['preferences'] as const,
   sources: ['sources'] as const,
   catalog: (id: string) => ['catalog', id] as const,

@@ -10,39 +10,33 @@ The browser is not a security boundary. Everything below **must** be enforced se
 
 | # | Requirement |
 |---|---|
-| 1 | **Auth via OIDC Authorization Code + PKCE** with the company IdP (Keycloak / Entra ID / Okta). The BFF keeps all tokens; the browser only gets a session cookie: `HttpOnly; Secure; SameSite=Strict; Path=/`. MFA is enforced by the IdP. |
-| 2 | **CSRF**: return a random `csrfToken` from `GET /api/auth/session`; require it in the `X-CSRF-Token` header on every non-GET request. Reject with `403 {code:"csrf_failed"}`. |
-| 3 | **Never redirect API calls.** An expired session returns `401`, not a 302 to the IdP. Admin actions that need a fresh login return `401 {code:"step_up_required"}`. |
-| 4 | **Idle + absolute session timeouts** (default 15 min idle / 8 h absolute). The UI warns the user, but the server decides. |
-| 5 | **Authorise every request** by role and data source. Hidden buttons in the UI are only cosmetic. |
-| 6 | **Read-only execution.** Generated queries run with read-only DB accounts, a statement allow-list (SELECT / aggregate / read commands), a row limit, and a timeout. Refuse writes with `write_blocked`. |
-| 7 | **Masking happens on the server.** Masked values are sent as `null` and flagged (`Column.masked`, `DocumentsResult.maskedPaths`, `RedisEntry.masked`). Unmasked values never leave the server. |
-| 8 | **Generated queries** (`Answer.generatedQueries`) are **omitted** unless the user's role has `canViewQuery`. |
-| 9 | **Cache isolation.** The LangChain result cache key must include the user's permission scope (roles + source grants + masking policy), so cached rows never cross access boundaries. |
-| 10 | **Secrets are write-only.** Connection secrets go to a vault (e.g. HashiCorp Vault / AWS Secrets Manager). `GET` responses only include `{ isSet, updatedAt }`. |
-| 11 | **Audit everything**: questions, generated queries, sources, row counts, exports, admin changes, sign-ins. Append-only. |
-| 12 | **Exports**: enforce `canExport` and `exportRowLimit`, neutralise spreadsheet formulas (`= + - @`), add a "Confidential — exported by …" line, and audit. |
-| 13 | **Headers** on every API response: `Cache-Control: no-store`. Errors are JSON `{ "code": string, "message": string }` with no stack traces. |
-| 14 | **Prompt-injection hygiene.** Treat database content as untrusted when it is fed back to the LLM; never let data change which tools or sources a query may use. |
+| 1 | **No sign-in.** There is no authentication: every request acts as one built-in user whose roles the server is configured with. Deploy only where network access is already limited. No cookies or CSRF tokens. |
+| 2 | **Authorise every request** by role and data source. Hidden buttons in the UI are only cosmetic. |
+| 3 | **Read-only execution.** Generated queries run with read-only DB accounts, a statement allow-list (SELECT / aggregate / read commands), a row limit, and a timeout. Refuse writes with `write_blocked`. |
+| 4 | **Masking happens on the server.** Masked values are sent as `null` and flagged (`Column.masked`, `DocumentsResult.maskedPaths`, `RedisEntry.masked`). Unmasked values never leave the server. |
+| 5 | **Generated queries** (`Answer.generatedQueries`) are **omitted** unless the user's role has `canViewQuery`. |
+| 6 | **Cache isolation.** The LangChain result cache key must include the user's permission scope (roles + source grants + masking policy), so cached rows never cross access boundaries. |
+| 7 | **Secrets are write-only.** Connection secrets go to a vault (e.g. HashiCorp Vault / AWS Secrets Manager). `GET` responses only include `{ isSet, updatedAt }`. |
+| 8 | **Audit everything**: questions, generated queries, sources, row counts, exports, admin changes. Append-only. |
+| 9 | **Exports**: enforce `canExport` and `exportRowLimit`, neutralise spreadsheet formulas (`= + - @`), add a "Confidential — exported by …" line, and audit. |
+| 10 | **Headers** on every API response: `Cache-Control: no-store`. Errors are JSON `{ "code": string, "message": string }` with no stack traces. |
+| 11 | **Prompt-injection hygiene.** Treat database content as untrusted when it is fed back to the LLM; never let data change which tools or sources a query may use. |
 
 ## Errors
 
 All non-2xx responses: `{ "code": "<machine_code>", "message": "<human sentence safe to show users>" }`.
-Common codes: `unauthorized`, `step_up_required`, `csrf_failed`, `forbidden`, `not_found`, `conflict`, `rate_limited`, `invalid`.
+Common codes: `forbidden`, `not_found`, `conflict`, `rate_limited`, `invalid`.
 Data-source saves and schema discovery can also return `connection_failed` (couldn't connect) and `not_read_only`
 (the account can change data).
 
 ## Endpoints
 
-Permission column: who may call it (`any` = any signed-in user).
+Permission column: which permission the built-in user's roles need (`any` = none).
 
-### Auth & profile
+### Session & profile
 | Method | Path | Body → Response | Permission |
 |---|---|---|---|
-| GET | `/api/auth/providers` | → `AuthProvider[]` — the sign-in buttons to show (`company`, and `google` when configured) | public |
-| GET | `/api/auth/session` | → `Session` or `401` | public |
-| GET | `/api/auth/login?returnTo=/path[&provider=google][&prompt=login]` | Browser navigation → IdP redirect. Validate `returnTo` is a relative path. Step-up re-uses the current session's provider. Google sign-in admits only allow-listed, verified addresses and never grants admin. | public |
-| POST | `/api/auth/logout` | → `{ redirectUrl?: string }` (IdP end-session URL) | any |
+| GET | `/api/session` | → `Session` (`{ user }`: the built-in user, its roles and permissions) | any |
 | GET / PUT | `/api/me/preferences` | `Preferences` | any |
 
 ### Data sources & catalog
@@ -112,11 +106,6 @@ Disable proxy buffering for these routes (see `deploy/nginx.conf`).
 | PATCH | `/api/admin/cache/sources/:id` | `{ ttlSeconds }` → `CacheOverview` |
 | POST | `/api/admin/cache/clear` | `{ sourceId? }` → `CacheOverview` |
 | GET | `/api/admin/metrics?range=7d\|30d` | → `UsageMetrics` |
-
-Step-up (`401 step_up_required`) is required for creating, updating and deleting sources and for re-enabling a
-disabled one (disabling is always allowed), and will be for changing roles. `Session.recentAuthUntil` says until
-when such changes are allowed; the wizard asks for a fresh sign-in up front if less than 20 minutes remain, so
-nothing typed into it is lost to a redirect.
 
 The server never trusts the wizard's own test: **create and update re-test the connection** (it must be read-only)
 and **re-discover the schema**, then check every exposed table and column really exists and take column types

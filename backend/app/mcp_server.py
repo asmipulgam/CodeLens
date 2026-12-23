@@ -5,10 +5,7 @@ The assistant never touches a database. Every tool call goes through the same pi
 the person's roles decide which sources they may use, every query passes sql_guard (read-only, exposed
 tables only, hidden columns masked), rate limits apply, and every answer is in the audit log ("via MCP").
 
-Sign-in: CodeLens is an OAuth 2.1 *resource server*. The assistant gets an access token for the person from
-the company identity provider (discovered via /.well-known/oauth-protected-resource/api/mcp) and sends it as
-a Bearer token. A token is accepted only if the company provider signed it, it is unexpired, its audience is
-CodeLens's MCP endpoint, and (optionally) it was issued to an approved assistant app.
+There is no sign-in: like the web app, every tool call acts as CodeLens's one built-in local user.
 """
 
 from __future__ import annotations
@@ -17,28 +14,21 @@ import logging
 from typing import TYPE_CHECKING, Annotated, Any
 from urllib.parse import urlsplit
 
-import httpx
-from mcp.server.auth.middleware.auth_context import get_access_token
-from mcp.server.auth.provider import AccessToken
-from mcp.server.auth.settings import AuthSettings
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
 from pydantic import Field
 from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from starlette.applications import Starlette
 
-from app.api.auth import upsert_user
 from app.api.queries import check_question_rate, own_query, start_clarify, start_confirm, start_question
 from app.api.sources import catalog_for
-from app.auth.deps import ensure_dev_user
-from app.auth.oidc import OidcClient, OidcError
-from app.auth.roles import combine_permissions, roles_from_groups, roles_of, sync_group_roles
+from app.auth.deps import ensure_local_user
+from app.auth.roles import combine_permissions, roles_of
 from app.config import Settings
 from app.errors import ApiError
-from app.models import Source, User
+from app.models import Source
 from app.pipeline.engine import Asker, QueryEngine
 
 if TYPE_CHECKING:
@@ -73,87 +63,15 @@ STAGE_TEXT = {
 # ── who is asking ─────────────────────────────────────────────────────────────
 
 
-def dev_without_sign_in(settings: Settings) -> bool:
-    """Development auto sign-in also covers MCP, so local assistants can connect without a token."""
-    return settings.dev_auto_login and not settings.is_production
-
-
-class CodeLensTokenVerifier:
-    """Checks the Bearer token on every MCP request (the SDK's TokenVerifier protocol)."""
-
-    def __init__(self, app: FastAPI, settings: Settings) -> None:
-        self._app = app
-        self._settings = settings
-
-    async def verify_token(self, token: str) -> AccessToken | None:
-        provider: OidcClient = self._app.state.oidc_providers["company"]
-        try:
-            claims = await provider.validate_access_token(token, self._settings.mcp_token_audience)
-        except (OidcError, httpx.HTTPError, KeyError, ValueError) as exc:
-            log.info("MCP access token refused: %s", exc)
-            return None
-        client_id = str(claims.get("azp") or claims.get("client_id") or claims.get("appid") or "")
-        allowed = self._settings.mcp_allowed_client_ids
-        if allowed and client_id not in allowed:
-            log.info("MCP access token from an assistant app that isn't approved: %s", client_id[:80])
-            return None
-        scopes = claims.get("scope") or claims.get("scp") or ""
-        return AccessToken(
-            token=token,
-            client_id=client_id,
-            scopes=scopes.split() if isinstance(scopes, str) else [str(s) for s in scopes],
-            expires_at=int(claims["exp"]),
-            subject=str(claims["sub"]),
-            claims=claims,
-            resource=self._settings.mcp_token_audience,
-        )
-
-
-async def _user_from_token(app: FastAPI, settings: Settings, token: AccessToken) -> User:
-    provider: OidcClient = app.state.oidc_providers["company"]
-    claims = token.claims or {}
-    identity = provider.identity_from_claims(claims)
-    sessionmaker: async_sessionmaker[AsyncSession] = app.state.sessionmaker
-    async with sessionmaker() as db:
-        user = await db.scalar(
-            select(User).where(User.issuer == identity.issuer, User.subject == identity.subject)
-        )
-        if user is None:
-            # Someone using CodeLens through an assistant before ever opening the web app.
-            user = await upsert_user(db, identity)
-        else:
-            # Access tokens often carry fewer claims than ID tokens: only update what this one has.
-            if claims.get("email") or claims.get("preferred_username"):
-                user.email = identity.email
-            if claims.get("name"):
-                user.name = identity.name
-        if settings.oidc_groups_claim in claims:
-            user.groups = identity.groups
-            await sync_group_roles(
-                db, user, roles_from_groups(identity.groups, settings.group_role_map, settings.default_roles)
-            )
-        await db.commit()
-        return user
-
-
 async def current_asker(app: FastAPI) -> Asker:
     settings: Settings = app.state.settings
-    token = get_access_token()
-    if token is None:
-        if not dev_without_sign_in(settings):
-            raise ToolError("Sign-in is required.")  # the SDK's auth middleware normally stops this earlier
-        async with app.state.sessionmaker() as db:
-            user = await ensure_dev_user(db, settings)
-    else:
-        user = await _user_from_token(app, settings, token)
+    async with app.state.sessionmaker() as db:
+        user = await ensure_local_user(db, settings)
+        await db.commit()
 
-    if user.status != "active":
-        raise ToolError("This CodeLens account is disabled. Contact your CodeLens admin.")
     roles = roles_of(user)
     if not roles:
-        raise ToolError(
-            "You don't have a CodeLens role yet. Ask your CodeLens admin for access, then try again."
-        )
+        raise ToolError("CodeLens has no roles configured (CODELENS_LOCAL_USER_ROLES).")
     allowed: set[str] = set()
     for role in roles:
         allowed.update(role.source_ids)
@@ -263,22 +181,12 @@ def _tool_error(exc: ApiError) -> ToolError:
 
 
 def build_mcp_server(app: FastAPI, settings: Settings) -> MCPServer:
-    open_dev = dev_without_sign_in(settings)
     mcp = MCPServer(
         name="CodeLens",
         title="CodeLens",
         description="Ask company data questions in plain English; read-only, permission-checked queries.",
         instructions=INSTRUCTIONS,
         website_url=settings.public_url,
-        token_verifier=None if open_dev else CodeLensTokenVerifier(app, settings),
-        auth=None
-        if open_dev
-        else AuthSettings(
-            issuer_url=settings.oidc_issuer,
-            resource_server_url=settings.mcp_url,
-            # CodeLensTokenVerifier checks the audience itself (it may be configured to differ from the URL).
-            validate_token_resource=False,
-        ),
     )
 
     @mcp.tool(annotations=READ_ONLY)
@@ -346,7 +254,7 @@ def build_mcp_server(app: FastAPI, settings: Settings) -> MCPServer:
         and returns a summary plus the result table. It can't change any data."""
         asker = await current_asker(app)
         try:
-            await check_question_rate(app.state.sessions, settings.questions_per_minute, asker.user_id)
+            await check_question_rate(app.state.rate_limiter, settings.questions_per_minute, asker.user_id)
             async with app.state.sessionmaker() as db:
                 record = await start_question(
                     db, asker.user_id, question, list(source_ids or []), conversation_id
@@ -390,7 +298,7 @@ def build_mcp_server(app: FastAPI, settings: Settings) -> MCPServer:
 
 
 def mcp_http_app(mcp: MCPServer, settings: Settings) -> Starlette:
-    """The ASGI app serving /api/mcp and its OAuth protected-resource metadata."""
+    """The ASGI app serving /api/mcp."""
     public_host = urlsplit(settings.public_url).netloc
     hosts, origins = [public_host], [settings.public_origin]
     if not settings.is_production:

@@ -20,18 +20,6 @@ class ApiError(Exception):
         self.message = message
 
 
-def unauthorized(message: str = "Please sign in again.") -> ApiError:
-    return ApiError(401, "unauthorized", message)
-
-
-def step_up_required() -> ApiError:
-    return ApiError(401, "step_up_required", "Please confirm it's you to continue.")
-
-
-def csrf_failed() -> ApiError:
-    return ApiError(403, "csrf_failed", "Security check failed. Refresh the page and try again.")
-
-
 def forbidden(message: str = "You don't have permission to do that.") -> ApiError:
     return ApiError(403, "forbidden", message)
 
@@ -50,7 +38,6 @@ def error_response(status: int, code: str, message: str) -> JSONResponse:
 
 _HTTP_CODES = {
     400: ("invalid", "The request was not valid."),
-    401: ("unauthorized", "Please sign in again."),
     403: ("forbidden", "You don't have permission to do that."),
     404: ("not_found", "Not found."),
     405: ("method_not_allowed", "That action is not allowed here."),

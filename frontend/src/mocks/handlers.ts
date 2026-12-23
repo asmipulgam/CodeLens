@@ -1,8 +1,8 @@
 /**
  * Mock implementation of the CodeLens API for local development and demos.
- * It mirrors the security behaviour the real backend must have (session check, CSRF check,
- * permission checks, per-role data access, masking, audit logging) so the UI can be tested
- * against it. Never deployed: excluded from production builds.
+ * Like the real backend there is no sign-in: every request acts as one user. It mirrors the
+ * rules the backend enforces (permission checks, per-role data access, masking, audit logging)
+ * so the UI can be tested against it. Never deployed: excluded from production builds.
  */
 import { http, HttpResponse } from 'msw';
 import type {
@@ -37,8 +37,6 @@ import { plan, sourceRef, type AnswerDraft } from './engine';
 
 /* ───────────────────────── helpers ───────────────────────── */
 
-const SESSION_KEY = 'codelens.mock.role';
-const IDLE_TIMEOUT_SECONDS = 15 * 60;
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -77,57 +75,28 @@ function csvResponse(csv: string, filename: string) {
 
 /* ───────────────────────── session ───────────────────────── */
 
-interface MockSession {
-  role: Role;
-  csrfToken: string;
-  expiresAt: string;
-}
+/** The role the mock user has. Admin by default so the demo shows everything; tests change it. */
+let mockRole: Role = 'admin';
 
-function createSession(role: Role): MockSession {
-  return { role, csrfToken: crypto.randomUUID(), expiresAt: new Date(Date.now() + 8 * 3600_000).toISOString() };
+export function setMockRole(role: Role) {
+  mockRole = role;
 }
-
-function restoreSession(): MockSession | null {
-  try {
-    // Demo only: remembers which demo role was picked so a page reload keeps you signed in.
-    const role = window.sessionStorage.getItem(SESSION_KEY);
-    if (role && role in db.DEMO_USERS) return createSession(role as Role);
-  } catch {
-    // ignore
-  }
-  return null;
-}
-
-let session: MockSession | null = restoreSession();
 
 function currentUser(): SessionUser {
-  const role = session?.role ?? 'business';
+  const role = mockRole;
   const base = db.DEMO_USERS[role];
   const definition = db.roles.find((item) => item.id === role);
   return { ...base, permissions: definition?.permissions ?? base.permissions };
 }
 
 function sessionPayload(): Session {
-  if (!session) throw new Error('No session');
-  return {
-    user: currentUser(),
-    csrfToken: session.csrfToken,
-    expiresAt: session.expiresAt,
-    idleTimeoutSeconds: IDLE_TIMEOUT_SECONDS,
-    // The demo has no identity provider to re-authenticate with, so step-up lasts the whole session.
-    recentAuthUntil: session.expiresAt,
-  };
+  return { user: currentUser() };
 }
 
 type Guard = { ok: true; user: SessionUser } | { ok: false; response: Response };
 
-/** Every endpoint: signed in? CSRF token valid for writes? Permission held? */
-function guard(request: Request, permission?: keyof Permissions): Guard {
-  if (!session) return { ok: false, response: fail(401, 'unauthorized', 'Please sign in again.') };
-  const method = request.method.toUpperCase();
-  if (method !== 'GET' && method !== 'HEAD' && request.headers.get('X-CSRF-Token') !== session.csrfToken) {
-    return { ok: false, response: fail(403, 'csrf_failed', 'Security check failed. Refresh the page and try again.') };
-  }
+/** Every endpoint: is the permission held? */
+function guard(_request: Request, permission?: keyof Permissions): Guard {
   const user = currentUser();
   if (permission && !user.permissions[permission]) {
     return { ok: false, response: fail(403, 'forbidden', "You don't have permission to do that.") };
@@ -456,19 +425,19 @@ function seed() {
     const roll = random();
     const offline = pickQ.source.status === 'offline';
     const denied = pickQ.source.id === 'hr' && !actor.roleIds.includes('admin');
-    const action = roll > 0.93 ? 'export' : roll > 0.88 ? 'login' : 'query';
+    const action: 'export' | 'query' = roll > 0.93 ? 'export' : 'query';
     db.audit.push({
       id: `au-seed-${index}`,
       timestamp: db.isoMinutesAgo(minutesAgo),
       user: { id: actor.id, name: actor.name, email: actor.email },
       action,
       outcome: action !== 'query' ? 'success' : denied ? 'denied' : offline ? 'error' : roll < 0.04 ? 'cancelled' : 'success',
-      queryId: action === 'login' ? undefined : `q-seed-${index}`,
-      question: action === 'login' ? undefined : pickQ.question,
-      sources: action === 'login' ? [] : [sourceRef(pickQ.source.id)],
-      rowsReturned: action === 'login' || denied || offline ? undefined : Math.floor(random() * 480) + 3,
+      queryId: `q-seed-${index}`,
+      question: pickQ.question,
+      sources: [sourceRef(pickQ.source.id)],
+      rowsReturned: denied || offline ? undefined : Math.floor(random() * 480) + 3,
       cached: action === 'query' && !denied && !offline ? random() > 0.55 : undefined,
-      durationMs: action === 'login' ? undefined : Math.floor(random() * 5000) + 300,
+      durationMs: Math.floor(random() * 5000) + 300,
       ipAddress: `10.20.${Math.floor(random() * 30)}.${Math.floor(random() * 250)}`,
       details: denied ? 'Role has no access to HR System' : offline ? 'Billing (Legacy) is offline' : undefined,
     });
@@ -697,41 +666,9 @@ function resultToCsvRows(result: SingleResult): { header: string[]; rows: unknow
 
 export const handlers = [
   /* Auth */
-  http.get('/api/auth/providers', () =>
-    json([
-      { id: 'company', label: 'your company account' },
-      { id: 'google', label: 'Google' },
-    ]),
-  ),
-
-  http.get('/api/auth/session', async () => {
+  http.get('/api/session', async () => {
     await sleep(120);
-    return session ? json(sessionPayload()) : fail(401, 'unauthorized', 'Not signed in.');
-  }),
-
-  http.post('/api/auth/demo-login', async ({ request }) => {
-    const { role } = await body<{ role: Role }>(request);
-    if (!role || !(role in db.DEMO_USERS)) return fail(400, 'invalid_role', 'Unknown demo role.');
-    session = createSession(role);
-    try {
-      window.sessionStorage.setItem(SESSION_KEY, role);
-    } catch {
-      // ignore
-    }
-    record(db.DEMO_USERS[role], { action: 'login', outcome: 'success', sources: [] });
-    await sleep(250);
     return json(sessionPayload());
-  }),
-
-  http.post('/api/auth/logout', () => {
-    if (session) record(currentUser(), { action: 'logout', outcome: 'success', sources: [] });
-    session = null;
-    try {
-      window.sessionStorage.removeItem(SESSION_KEY);
-    } catch {
-      // ignore
-    }
-    return json({});
   }),
 
   /* Me */

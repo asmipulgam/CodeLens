@@ -18,7 +18,8 @@ npm install
 npm run dev          # http://localhost:5173, using demo data
 ```
 
-On the sign-in page, pick a demo role:
+There is no sign-in: the app opens straight into Ask as an **Admin**, who can do everything below. (The
+mock backend's role is set in `src/mocks/handlers.ts` with `setMockRole`.)
 
 | Role | What to try |
 |---|---|
@@ -56,7 +57,7 @@ To develop against the real backend (see `../backend/README.md`): `npm run dev:a
 src/
   api/          types.ts (the API contract), fetch client, streaming reader, endpoints
   app/          providers, router, layout, theme
-  auth/         sign-in page, session guard, idle timeout, cross-tab sign-out
+  auth/         loads the current user (no sign-in) and hides pages a role can't use
   components/   shared UI (Radix-based) and chart building blocks
   features/
     ask/        the main question-and-answer workspace
@@ -75,15 +76,12 @@ deploy/                example nginx config with security headers
 The browser is never trusted to enforce anything — the backend checks every request
 (see [`docs/api-contract.md`](docs/api-contract.md)). The frontend's job is to never leak data:
 
-- **No tokens in the browser.** Sign-in is SSO through the backend; the browser holds only an
-  `HttpOnly` session cookie. The CSRF token lives in memory and goes on every write.
+- **No sign-in.** CodeLens has no authentication: every visitor is the same built-in user, so it
+  must only be reachable from a trusted network. No cookies or tokens are used.
 - **Nothing sensitive is stored.** No results, questions or tokens in localStorage, sessionStorage
   or IndexedDB (only the theme preference). API responses are `no-store`.
-- **Sign-out wipes memory**, aborts any answer still streaming, and signs out every open tab.
-- **Idle timeout** with a 2-minute warning; expired sessions return to sign-in.
 - **Database content is untrusted.** It is rendered as text only; `dangerouslySetInnerHTML` is
   banned by lint. CSV/clipboard exports neutralise spreadsheet formulas.
-- **Open-redirect protection** on the post-login `returnTo` parameter.
 - **Write-only credentials** in the data-source wizard; a connection can only be saved after a
   test proves the account is read-only. Fields that look personal are pre-marked as hidden.
 - **Production builds** contain no mock code, no source maps and no `console` calls from app
@@ -100,11 +98,10 @@ colour-blind safety in both themes.
 
 ## Defaults chosen (change any of these)
 
-- **Identity provider:** any OIDC provider (Keycloak, Microsoft Entra ID, Okta). The frontend only
-  calls `/api/auth/*`, so the choice lives in the backend.
+- **Identity:** none. The frontend reads who it is acting as from `GET /api/session`.
 - **Roles:** Business user, Analyst, Admin, Auditor. Only Analyst/Admin see generated queries;
   only Analyst/Admin can export.
-- **Users:** employees only; clients never sign in.
+- **Users:** one built-in user; there are no accounts.
 - **Database types:** all seven in the wizard.
 - **Look:** neutral light/dark theme following the system, with a cyan accent.
 - **Devices:** desktop-first, works on tablets and phones.

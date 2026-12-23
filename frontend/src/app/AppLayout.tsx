@@ -2,7 +2,6 @@ import {
   BookOpen,
   ChevronDown,
   FlaskConical,
-  LogOut,
   Menu,
   MessageSquareText,
   Monitor,
@@ -15,8 +14,6 @@ import {
 import { Suspense, useState } from 'react';
 import { NavLink, Outlet, useLocation } from 'react-router';
 import { PageLoader } from '@/components/ui/misc';
-import { useAuth } from '@/auth/AuthProvider';
-import { IdleTimeout } from '@/auth/IdleTimeout';
 import { useSession } from '@/auth/session';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { Badge } from '@/components/ui/badge';
@@ -44,7 +41,6 @@ interface NavItem {
 
 export function AppLayout() {
   const { user } = useSession();
-  const { logout } = useAuth();
   const { theme, setTheme } = useTheme();
   const location = useLocation();
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
@@ -151,10 +147,6 @@ export function AppLayout() {
                   </DropdownMenuItem>
                 );
               })}
-              <DropdownMenuSeparator />
-              <DropdownMenuItem onSelect={() => void logout('signed_out')}>
-                <LogOut /> Sign out
-              </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
         </div>
@@ -176,7 +168,6 @@ export function AppLayout() {
           </Suspense>
         </ErrorBoundary>
       </main>
-      <IdleTimeout />
     </div>
   );
 }

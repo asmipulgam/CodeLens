@@ -1,6 +1,5 @@
-import { api, apiFetch, ApiError } from './client';
+import { api, apiFetch } from './client';
 import type {
-  AuthProvider,
   AccessRequest,
   AccessRequestStatus,
   AdminSource,
@@ -39,28 +38,9 @@ function toQueryString(params: Record<string, string | number | undefined>): str
   return text ? `?${text}` : '';
 }
 
-/* Auth */
+/* Session: who the app acts as (there is no sign-in) */
 
-/** Returns null when not signed in. */
-export async function fetchSession(): Promise<Session | null> {
-  try {
-    return await api.get<Session>('/auth/session');
-  } catch (error) {
-    if (error instanceof ApiError && error.status === 401) return null;
-    throw error;
-  }
-}
-
-export const logoutRequest = () => api.post<{ redirectUrl?: string }>('/auth/logout');
-
-export const listAuthProviders = () => api.get<AuthProvider[]>('/auth/providers');
-
-export function loginUrl(returnTo: string, options: { reauthenticate?: boolean; provider?: string } = {}): string {
-  const params = new URLSearchParams({ returnTo });
-  if (options.reauthenticate) params.set('prompt', 'login');
-  if (options.provider) params.set('provider', options.provider);
-  return `/api/auth/login?${params.toString()}`;
-}
+export const fetchSession = () => api.get<Session>('/session');
 
 /* Me */
 

@@ -1,4 +1,4 @@
-# Local development only: the app database, Redis and a Keycloak sign-in server with demo users.
+# Local development only: the app database and Redis (plus sample databases to connect as sources).
 # Every port is bound to 127.0.0.1 so nothing is reachable from the network.
 # The backend itself runs on your machine (`uv run uvicorn ...`), see README.md.
 
@@ -27,20 +27,6 @@ services:
       test: ["CMD", "redis-cli", "ping"]
       interval: 3s
       retries: 20
-
-  keycloak:
-    image: quay.io/keycloak/keycloak:26.4.2
-    command: ["start-dev", "--import-realm", "--http-port=8080"]
-    environment:
-      KC_BOOTSTRAP_ADMIN_USERNAME: admin
-      KC_BOOTSTRAP_ADMIN_PASSWORD: admin  # development only
-      KC_HEALTH_ENABLED: "true"
-    ports: ["127.0.0.1:8080:8080"]
-    volumes: ["./dev/keycloak/codelens-realm.json:/opt/keycloak/data/import/codelens-realm.json:ro"]
-    healthcheck:
-      test: ["CMD-SHELL", "exec 3<>/dev/tcp/127.0.0.1/9000 && printf 'GET /health/ready HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q UP <&3"]
-      interval: 5s
-      retries: 40
 
   # ── Sample company databases to connect as data sources (development only) ──
 

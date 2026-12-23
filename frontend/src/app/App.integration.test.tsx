@@ -1,12 +1,12 @@
 /**
- * End-to-end flow against the mock backend (MSW in Node): sign in, ask questions, see live and
- * cached answers, hidden queries for business users, and an access-denied answer.
+ * End-to-end flow against the mock backend (MSW in Node): open the app (no sign-in), ask questions,
+ * see live and cached answers, hidden queries for business users, and an access-denied answer.
  */
 import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { setupServer } from 'msw/node';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
-import { handlers } from '@/mocks/handlers';
+import { handlers, setMockRole } from '@/mocks/handlers';
 import { App, queryClient } from './App';
 import { router } from './router';
 
@@ -42,13 +42,14 @@ async function ask(user: ReturnType<typeof userEvent.setup>, question: string) {
 }
 
 describe('CodeLens app', () => {
-  it('signs in, answers questions, uses the cache and enforces access', { timeout: 30_000 }, async () => {
+  it('opens without sign-in, answers questions, uses the cache and enforces access', { timeout: 30_000 }, async () => {
+    // The mock user's role decides what they see; there is no login page.
+    setMockRole('business');
     window.history.pushState({}, '', '/ask');
     const user = userEvent.setup();
     render(<App />);
 
-    // Not signed in → login page with the demo role picker.
-    await user.click(await screen.findByRole('button', { name: /Business user/ }));
+    expect(screen.queryByText(/Sign in/i)).not.toBeInTheDocument();
     expect(await screen.findByText(/Hi Priya, what would you like to know/)).toBeInTheDocument();
 
     // First question → live answer.
@@ -80,13 +81,7 @@ describe('CodeLens app', () => {
   });
 
   it('lets analysts show or hide the generated query', { timeout: 30_000 }, async () => {
-    // Switch the demo session to the analyst role.
-    await fetch('/api/auth/logout', { method: 'POST' });
-    await fetch('/api/auth/demo-login', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ role: 'analyst' }),
-    });
+    setMockRole('analyst');
     // The router lives for the whole test file; send it back to a fresh question page.
     await router.navigate('/ask');
     const user = userEvent.setup();
